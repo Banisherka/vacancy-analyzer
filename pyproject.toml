@@ -28,8 +28,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
-addopts = "-q"
+addopts = "-q --import-mode=importlib"
 
 [tool.mypy]
 files = ["src", "tests"]
