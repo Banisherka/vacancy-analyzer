@@ -1,0 +1,65 @@
+"""Чтение локальных выгрузок и проверка обязательных колонок."""
+
+from pathlib import Path
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
+
+import pandas as pd
+
+from .exceptions import VacancyInputError
+
+_REQUIRED_COLUMNS = ("title", "city")
+
+
+def read_vacancies(path: str | Path) -> pd.DataFrame:
+    """Загрузить CSV или первый лист XLSX. Строки не очищаются."""
+    source = Path(path)
+    suffix = source.suffix.lower()
+    if suffix not in {".csv", ".xlsx"}:
+        raise VacancyInputError(f"«{source}»: поддерживаются только CSV и XLSX.")
+
+    try:
+        if suffix == ".csv":
+            table = _read_csv(source)
+        else:
+            table = _read_xlsx(source)
+    except OSError as error:
+        raise VacancyInputError(f"«{source}»: не удалось открыть файл: {error}") from error
+
+    missing = [column for column in _REQUIRED_COLUMNS if column not in table.columns]
+    if missing:
+        raise VacancyInputError(
+            f"«{source}»: отсутствуют обязательные колонки: {', '.join(missing)}."
+        )
+    return table
+
+
+def _read_csv(source: Path) -> pd.DataFrame:
+    try:
+        table = pd.read_csv(
+            source, sep=",", encoding="utf-8-sig", dtype={"id": "string"},
+            keep_default_na=False, na_values=[""],
+        )
+    except UnicodeDecodeError as error:
+        raise VacancyInputError(f"«{source}»: сохраните CSV в кодировке UTF-8.") from error
+    except pd.errors.EmptyDataError as error:
+        raise VacancyInputError(f"«{source}»: CSV не содержит заголовков.") from error
+    except pd.errors.ParserError as error:
+        raise VacancyInputError(f"«{source}»: не удалось разобрать CSV: {error}") from error
+
+    # pandas может принять лишнее поле в первой записи за индекс вместо ошибки.
+    if not isinstance(table.index, pd.RangeIndex):
+        raise VacancyInputError(f"«{source}»: число полей CSV не соответствует заголовку.")
+    return table
+
+
+def _read_xlsx(source: Path) -> pd.DataFrame:
+    try:
+        # ExcelFile владеет открытой книгой; выход из with закрывает её и при сбое.
+        with pd.ExcelFile(source, engine="openpyxl") as workbook:
+            return pd.read_excel(
+                workbook, sheet_name=0, dtype={"id": "string"},
+                keep_default_na=False, na_values=[""],
+            )
+    except (BadZipFile, KeyError, ParseError, ValueError) as error:
+        raise VacancyInputError(f"«{source}»: не удалось разобрать XLSX: {error}") from error
