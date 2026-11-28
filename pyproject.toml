@@ -13,6 +13,9 @@ dependencies = [
     "openpyxl>=3.1",
 ]
 
+[project.scripts]
+vacancy-analyzer = "vacancy_analyzer.cli:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
