@@ -1,5 +1,6 @@
 """Нормализация строк и удаление повторных публикаций."""
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from math import isfinite
@@ -10,6 +11,7 @@ import pandas as pd
 SalaryIssue = Literal["missing_salary", "invalid_salary", "non_rub_salary"]
 RejectedRow = Literal["missing_title", "missing_city", "duplicate"]
 _COLUMNS = ("title", "city", "url", "id", "salary_from", "salary_to", "currency", "skills")
+_DECIMAL_AMOUNT = re.compile(r"(?:[0-9]+|[0-9]{1,3}(?:\s[0-9]{3})+)(?:\.[0-9]+)?")
 
 
 @dataclass(frozen=True)
@@ -26,16 +28,25 @@ def _text(value: Any) -> str:
     return "" if pd.isna(value) else str(value).strip()
 
 
-def _salary(lower: str, upper: str, currency: str) -> tuple[float | None, SalaryIssue | None]:
-    if not lower and not upper:
-        return None, "missing_salary"
+def _salary(lower: Any, upper: Any, currency: str) -> tuple[float | None, SalaryIssue | None]:
+    amounts: list[float] = []
+    for bound in (lower, upper):
+        text = _text(bound)
+        if not text:
+            continue
+        if isinstance(bound, (int, float)) and not isinstance(bound, bool):
+            amount = float(bound)
+        elif _DECIMAL_AMOUNT.fullmatch(text):
+            amount = float("".join(text.split()))
+        else:
+            return None, "invalid_salary"
+        if not isfinite(amount) or amount <= 0:
+            return None, "invalid_salary"
+        amounts.append(amount)
 
-    try:
-        # split() также убирает неразрывные пробелы в «150 000».
-        amounts = [float("".join(bound.split())) for bound in (lower, upper) if bound]
-    except ValueError:
-        return None, "invalid_salary"
-    if any(not isfinite(amount) or amount <= 0 for amount in amounts) or amounts[0] > amounts[-1]:
+    if not amounts:
+        return None, "missing_salary"
+    if amounts[0] > amounts[-1]:
         return None, "invalid_salary"
     if currency.upper() != "RUB":
         return None, "non_rub_salary"
@@ -47,7 +58,10 @@ def iter_cleaned_rows(table: pd.DataFrame) -> Iterator[Vacancy | RejectedRow]:
     seen: set[tuple[str, str]] = set()
     fields = table.reindex(columns=list(_COLUMNS))
     for row in fields.itertuples(index=False, name=None):
-        title, city, url, vacancy_id, lower, upper, currency, raw_skills = map(_text, row)
+        raw_title, raw_city, raw_url, raw_id, lower, upper, raw_currency, skills_cell = row
+        title, city, url, vacancy_id, currency, raw_skills = map(
+            _text, (raw_title, raw_city, raw_url, raw_id, raw_currency, skills_cell),
+        )
         title = " ".join(title.split())
         city = " ".join(city.split())
         if not title:

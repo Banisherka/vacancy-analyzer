@@ -9,8 +9,8 @@ description = "Учебный CLI-анализатор вакансий: про�
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "pandas>=2.0",
-    "openpyxl>=3.1",
+    "pandas>=2.2.2",
+    "openpyxl>=3.1.5",
 ]
 
 [project.scripts]

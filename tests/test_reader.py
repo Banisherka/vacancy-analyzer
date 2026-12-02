@@ -54,6 +54,16 @@ def test_reports_missing_columns_in_schema_order(tmp_path: Path) -> None:
         read_vacancies(path)
 
 
+def test_xlsx_with_headers_only_is_valid(tmp_path: Path) -> None:
+    path = tmp_path / "vacancies.xlsx"
+    pd.DataFrame(columns=["title", "city"]).to_excel(path, engine="openpyxl", index=False)
+
+    table = read_vacancies(path)
+
+    assert table.empty
+    assert list(table.columns) == ["title", "city"]
+
+
 def test_rejects_missing_column_in_xlsx(tmp_path: Path) -> None:
     path = tmp_path / "vacancies.xlsx"
     pd.DataFrame({"title": ["Инженер"]}).to_excel(path, engine="openpyxl", index=False)
@@ -70,6 +80,7 @@ def test_rejects_missing_column_in_xlsx(tmp_path: Path) -> None:
         ("encoding.csv", b"title,city\n\xff,Moscow\n", "UTF-8"),
         ("broken.csv", b'title,city\n"unclosed,Moscow\n', "разобрать CSV"),
         ("extra.csv", b"title,city\nrole,Moscow,extra\n", "число полей CSV"),
+        ("semicolon.csv", b"title;city\nrole;Moscow\n", "обязательные колонки: title, city"),
         ("broken.xlsx", b"not an Excel file", "разобрать XLSX"),
     ],
 )

@@ -1,7 +1,10 @@
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
 from vacancy_analyzer.cleaning import Vacancy, iter_cleaned_rows
+from vacancy_analyzer.reader import read_vacancies
 
 
 def test_deduplication_priority_and_missing_keys() -> None:
@@ -39,3 +42,14 @@ def test_salary_and_skills(
     row = next(iter_cleaned_rows(table))
     assert isinstance(row, Vacancy)
     assert (row.salary, row.salary_issue, row.skills) == (amount, issue, ("python", "sql"))
+
+
+@pytest.mark.parametrize("text", ["150_000", "1e5", "15 00", "1e-5"])
+def test_rejects_invalid_salary_text_from_csv(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "vacancies.csv"
+    path.write_text(f"title,city,salary_from,currency\nDev,Kazan,{text},RUB\n", encoding="utf-8")
+
+    row = next(iter_cleaned_rows(read_vacancies(path)))
+
+    assert isinstance(row, Vacancy)
+    assert (row.salary, row.salary_issue) == (None, "invalid_salary")

@@ -9,6 +9,7 @@ import pandas as pd
 from .exceptions import VacancyInputError
 
 _REQUIRED_COLUMNS = ("title", "city")
+_COLUMN_TYPES = {"id": "string", "salary_from": "object", "salary_to": "object"}
 
 
 def read_vacancies(path: str | Path) -> pd.DataFrame:
@@ -37,7 +38,7 @@ def read_vacancies(path: str | Path) -> pd.DataFrame:
 def _read_csv(source: Path) -> pd.DataFrame:
     try:
         table = pd.read_csv(
-            source, sep=",", encoding="utf-8-sig", dtype={"id": "string"},
+            source, sep=",", encoding="utf-8-sig", dtype=_COLUMN_TYPES,
             keep_default_na=False, na_values=[""],
         )
     except UnicodeDecodeError as error:
@@ -57,9 +58,15 @@ def _read_xlsx(source: Path) -> pd.DataFrame:
     try:
         # ExcelFile владеет открытой книгой; выход из with закрывает её и при сбое.
         with pd.ExcelFile(source, engine="openpyxl") as workbook:
+            if not workbook.sheet_names:
+                raise VacancyInputError(f"«{source}»: в книге XLSX нет листов.")
             return pd.read_excel(
-                workbook, sheet_name=0, dtype={"id": "string"},
+                workbook, sheet_name=0, dtype=_COLUMN_TYPES,
                 keep_default_na=False, na_values=[""],
             )
-    except (BadZipFile, KeyError, ParseError, ValueError) as error:
+    except BadZipFile as error:
+        raise VacancyInputError(
+            f"«{source}»: не удалось разобрать XLSX. Проверьте формат файла и снимите пароль, если он задан."
+        ) from error
+    except (KeyError, ParseError, ValueError) as error:
         raise VacancyInputError(f"«{source}»: не удалось разобрать XLSX: {error}") from error

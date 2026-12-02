@@ -3,6 +3,7 @@
 import argparse
 import sys
 from collections.abc import Sequence
+from io import TextIOWrapper
 from pathlib import Path
 
 from .cleaning import iter_cleaned_rows
@@ -12,6 +13,8 @@ from .report import Report, build_report
 
 
 def _positive_int(text: str) -> int:
+    if not (text.isascii() and text.isdecimal()):
+        raise argparse.ArgumentTypeError("Укажите целое положительное число.")
     try:
         number = int(text)
     except ValueError as error:
@@ -47,6 +50,11 @@ def _print_report(report: Report) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # При перенаправлении Windows может выбрать кодировку без символа ₽.
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, TextIOWrapper) and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
     parser = argparse.ArgumentParser(description="Анализ вакансий из файла CSV или XLSX.")
     parser.add_argument("path", type=Path, help="путь к выгрузке вакансий")
     parser.add_argument("--top", type=_positive_int, default=10, help="число навыков в рейтинге")
