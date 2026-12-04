@@ -32,6 +32,8 @@ def test_deduplication_priority_and_missing_keys() -> None:
     ("inf", None, "RUB", None, "invalid_salary"),
     ("bad", 120000, "RUB", None, "invalid_salary"),
     (100, None, "USD", None, "non_rub_salary"),
+    # Перевёрнутый диапазон в чужой валюте: причина — именно валюта.
+    (200000, 100000, "USD", None, "non_rub_salary"),
 ])
 def test_salary_and_skills(
     lower: str | int | None, upper: str | int | None, currency: str,

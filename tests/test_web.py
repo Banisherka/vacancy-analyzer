@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 from http import HTTPStatus
 from http.server import ThreadingHTTPServer
@@ -40,6 +41,19 @@ def test_parse_upload_requires_file_field() -> None:
         parse_upload(content_type, body)
 
 
+def test_parse_upload_rejects_empty_file() -> None:
+    content_type, body = _multipart("vacancies.csv", b"")
+    with pytest.raises(ValueError, match="файл пуст"):
+        parse_upload(content_type, body)
+
+
+def test_parse_upload_rejects_truncated_body() -> None:
+    content_type, _ = _multipart("vacancies.csv", b"title,city\n")
+    truncated = b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.csv"\r\n\r\ntitle,city'
+    with pytest.raises(ValueError, match="не полностью"):
+        parse_upload(content_type.replace("test-boundary-42", "b"), truncated)
+
+
 def test_parse_upload_rejects_plain_body() -> None:
     with pytest.raises(ValueError, match="формой"):
         parse_upload("text/csv", b"title,city")
@@ -70,17 +84,42 @@ def test_analyze_file_reports_bad_columns() -> None:
         analyze_file("bad.csv", b"id,notes\n1,text\n")
 
 
+def test_analyze_file_uses_uploaded_name_in_errors() -> None:
+    with pytest.raises(VacancyInputError) as caught:
+        analyze_file("мои вакансии.csv", b"id,notes\n1,text\n")
+
+    message = str(caught.value)
+    assert "мои вакансии.csv" in message
+    assert "Temp" not in message
+    assert "upload.csv" not in message
+
+
+def test_analyze_file_rejects_empty_bytes() -> None:
+    with pytest.raises(VacancyInputError, match="файл пуст"):
+        analyze_file("empty.csv", b"")
+
+
 @pytest.mark.parametrize(("payload", "message"), [
     ({"group_by": "salary"}, "разрез"),
     ({"metric": "sum"}, "показатель"),
     ({"sort": "name"}, "сортировка"),
     ({"top": 0}, "от 1 до 100"),
+    ({"top": 1.5}, "целым числом"),
+    ({"top": True}, "целым числом"),
+    ({"limit": 101}, "от 1 до 100"),
     ({"filters": {"salary_min": "abc"}}, "числом"),
+    ({"filters": {"salary_min": "1e5"}}, "числом"),
     ({"filters": {"salary_max": -1}}, "отрицательным"),
     ({"filters": "city"}, "объектом"),
 ])
 def test_parse_settings_validates(payload: dict[str, Any], message: str) -> None:
     with pytest.raises(ValueError, match=message):
+        parse_settings(payload)
+
+
+@pytest.mark.parametrize("payload", [[1, 2], "settings", 5, None])
+def test_parse_settings_rejects_non_mapping(payload: Any) -> None:
+    with pytest.raises(ValueError, match="Настройки должны быть объектом"):
         parse_settings(payload)
 
 
@@ -178,3 +217,110 @@ def test_analyze_endpoint_reports_input_error(server: str) -> None:
     assert status == HTTPStatus.BAD_REQUEST
     assert payload["ok"] is False
     assert "title" in payload["error"]
+
+
+def _raw(server: str, request: bytes) -> str:
+    host_port = server.split("//", 1)[1]
+    host, port = host_port.split(":")
+    with socket.create_connection((host, int(port)), timeout=10) as connection:
+        connection.sendall(request)
+        chunks = []
+        while True:
+            data = connection.recv(65536)
+            if not data:
+                break
+            chunks.append(data)
+    return b"".join(chunks).decode("utf-8", "replace")
+
+
+@pytest.mark.parametrize("length", ["abc", "1.5", " 10x"])
+def test_bad_content_length_returns_json(server: str, length: str) -> None:
+    host_port = server.split("//", 1)[1]
+    response = _raw(
+        server,
+        f"POST /report HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {length}\r\nConnection: close\r\n\r\n".encode(),
+    )
+    assert "400 Bad Request" in response
+    assert '"ok": false' in response
+
+
+def test_foreign_host_is_rejected(server: str) -> None:
+    content_type, body = _multipart("ok.csv", b"title,city\nDev,Kazan\n")
+    response = _raw(
+        server,
+        b"POST /analyze HTTP/1.1\r\nHost: evil.example\r\n"
+        + f"Content-Type: {content_type}\r\nContent-Length: {len(body)}\r\n"
+        .encode() + b"Connection: close\r\n\r\n" + body,
+    )
+    assert "403 Forbidden" in response
+
+
+def test_foreign_origin_is_rejected(server: str) -> None:
+    content_type, body = _multipart("ok.csv", b"title,city\nDev,Kazan\n")
+    request = Request(
+        server + "/analyze", data=body, method="POST",
+        headers={"Content-Type": content_type, "Origin": "http://evil.example"},
+    )
+    with pytest.raises(HTTPError) as caught:
+        urlopen(request, timeout=20)
+    assert caught.value.code == HTTPStatus.FORBIDDEN
+
+
+def test_same_origin_is_allowed(server: str) -> None:
+    content_type, body = _multipart("ok.csv", b"title,city\nDev,Kazan\n")
+    request = Request(
+        server + "/analyze", data=body, method="POST",
+        headers={"Content-Type": content_type, "Origin": server},
+    )
+    with urlopen(request, timeout=20) as response:
+        assert response.status == HTTPStatus.OK
+
+
+def test_analyze_accepts_xlsx(server: str) -> None:
+    import io
+
+    import pandas as pd
+
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        pd.DataFrame({"title": ["Dev"], "city": ["Kazan"]}).to_excel(
+            writer, sheet_name="Вакансии", index=False,
+        )
+    payload = _upload(server, "вакансии.xlsx", buffer.getvalue())
+    assert payload["report"]["matched"] == 1
+    assert payload["report"]["groups"][0]["key"] == "Kazan"
+
+
+def test_analyze_accepts_non_ascii_filename(server: str) -> None:
+    payload = _upload(server, "мои вакансии.csv", "title,city\nDev,Казань\n".encode("utf-8"))
+    assert payload["report"]["accepted"] == 1
+
+
+def test_analyze_rejects_too_large_length(server: str) -> None:
+    response = _raw(
+        server,
+        b"POST /analyze HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        b"Content-Type: multipart/form-data; boundary=b\r\n"
+        b"Content-Length: 25000000\r\nConnection: close\r\n\r\n",
+    )
+    assert "413" in response
+
+
+def test_old_dataset_is_evicted(server: str) -> None:
+    first = _upload(server, "one.csv", b"title,city\nDev,Kazan\n")["dataset_id"]
+    for index in range(8):
+        _upload(server, f"{index}.csv", b"title,city\nDev,Kazan\n")
+
+    status, payload = _settings(server, first, {})
+    assert status == HTTPStatus.NOT_FOUND
+    assert payload["ok"] is False
+
+
+def test_salary_range_is_validated(server: str) -> None:
+    dataset = _upload(server, "ok.csv", b"title,city\nDev,Kazan\n")["dataset_id"]
+    status, payload = _settings(
+        server, dataset, {"filters": {"salary_min": 200000, "salary_max": 100000}},
+    )
+    assert status == HTTPStatus.BAD_REQUEST
+    assert "не может быть больше" in payload["error"]

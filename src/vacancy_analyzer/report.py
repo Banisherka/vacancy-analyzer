@@ -50,6 +50,11 @@ class Filters:
     salary_min: float | None = None
     salary_max: float | None = None
 
+    def __post_init__(self) -> None:
+        if (self.salary_min is not None and self.salary_max is not None
+                and self.salary_min > self.salary_max):
+            raise ValueError("Зарплата «от» не может быть больше зарплаты «до».")
+
     def matches(self, vacancy: Vacancy) -> bool:
         if self.city and vacancy.city.casefold() != self.city.casefold():
             return False
@@ -89,6 +94,10 @@ class ReportSettings:
             raise ValueError(f"Неизвестный показатель: {self.metric}.")
         if self.sort not in SORT_CHOICES:
             raise ValueError(f"Неизвестная сортировка: {self.sort}.")
+        if isinstance(self.top, bool) or not isinstance(self.top, int):
+            raise ValueError("Размер топа должен быть целым числом.")
+        if isinstance(self.limit, bool) or not isinstance(self.limit, int):
+            raise ValueError("Число строк группировки должно быть целым числом.")
         if self.top < 1:
             raise ValueError("Размер топа навыков должен быть положительным.")
         if self.limit < 1:

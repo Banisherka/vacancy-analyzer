@@ -77,3 +77,9 @@ def test_cli_rejects_invalid_arguments(option: str, value: str) -> None:
     result = _run_cli(str(EXAMPLE), option, value)
     assert result.returncode == 2
     assert option in result.stderr
+
+
+def test_cli_rejects_reversed_salary_range() -> None:
+    result = _run_cli(str(EXAMPLE), "--salary-min", "200000", "--salary-max", "100000")
+    assert result.returncode == 2
+    assert "не может быть больше" in result.stderr

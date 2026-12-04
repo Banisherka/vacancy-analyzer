@@ -49,10 +49,10 @@ def _salary(lower: Any, upper: Any, currency: str) -> tuple[float | None, Salary
 
     if not amounts:
         return None, "missing_salary"
-    if amounts[0] > amounts[-1]:
-        return None, "invalid_salary"
     if currency.upper() != "RUB":
         return None, "non_rub_salary"
+    if amounts[0] > amounts[-1]:
+        return None, "invalid_salary"
     return (amounts[0] if len(amounts) == 1 else sum(amount / 2 for amount in amounts)), None
 
 

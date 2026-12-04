@@ -102,3 +102,14 @@ def test_reports_missing_file_and_keeps_cause(tmp_path: Path) -> None:
 def test_rejects_unsupported_extension(tmp_path: Path) -> None:
     with pytest.raises(VacancyInputError, match="только CSV и XLSX"):
         read_vacancies(tmp_path / "vacancies.xls")
+
+
+def test_display_name_replaces_path_in_messages(tmp_path: Path) -> None:
+    path = tmp_path / "upload.csv"
+    path.write_text("id,notes\n1,text\n", encoding="utf-8")
+
+    with pytest.raises(VacancyInputError) as caught:
+        read_vacancies(path, display_name="мои вакансии.csv")
+
+    assert "мои вакансии.csv" in str(caught.value)
+    assert "upload.csv" not in str(caught.value)

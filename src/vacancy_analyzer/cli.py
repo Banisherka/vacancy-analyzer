@@ -109,20 +109,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--limit", type=_positive_int, default=20, help="число строк группировки")
     args = parser.parse_args(argv)
 
-    settings = ReportSettings(
-        group_by=args.group_by,
-        metric=args.metric,
-        sort=args.sort,
-        top=args.top,
-        limit=args.limit,
-        filters=Filters(
-            city=args.city,
-            company=args.company,
-            skill=args.skill,
-            salary_min=args.salary_min,
-            salary_max=args.salary_max,
-        ),
-    )
+    try:
+        settings = ReportSettings(
+            group_by=args.group_by,
+            metric=args.metric,
+            sort=args.sort,
+            top=args.top,
+            limit=args.limit,
+            filters=Filters(
+                city=args.city,
+                company=args.company,
+                skill=args.skill,
+                salary_min=args.salary_min,
+                salary_max=args.salary_max,
+            ),
+        )
+    except ValueError as error:
+        parser.error(str(error))
 
     try:
         table = read_vacancies(args.path)

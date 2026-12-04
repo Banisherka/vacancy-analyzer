@@ -85,12 +85,40 @@ def test_sorting_and_limit() -> None:
     assert limited.group_total == 4
 
 
+def test_currency_group_keeps_non_rub_issues() -> None:
+    source = Path(__file__).resolve().parents[1] / "data" / "test_vacancies.csv"
+    report = build_report(
+        iter_cleaned_rows(read_vacancies(source)), ReportSettings(group_by="currency", metric="count"),
+    )
+    assert [(group.key, group.vacancies) for group in report.groups] == [
+        ("RUB", 11), ("USD", 1), ("не указана", 1),
+    ]
+    assert all(group.value is None for group in report.groups)
+    assert report.salary_issues == {
+        "missing_salary": 1, "invalid_salary": 2, "non_rub_salary": 2,
+    }
+
+
+def test_count_metric_works_with_value_sort() -> None:
+    report = _report(ReportSettings(metric="count", sort="value"))
+    assert report.groups[0] == GroupStat("Москва", 2, None)
+
+
+@pytest.mark.parametrize(("low", "high"), [(200000, 100000), (1, 0)])
+def test_salary_range_order_is_validated(low: int, high: int) -> None:
+    with pytest.raises(ValueError, match="не может быть больше"):
+        Filters(salary_min=float(low), salary_max=float(high))
+
+
 @pytest.mark.parametrize("kwargs", [
     {"group_by": "salary"},
     {"metric": "sum"},
     {"sort": "name"},
     {"top": 0},
     {"limit": 0},
+    {"top": 1.5},
+    {"top": True},
+    {"limit": "20"},
 ])
 def test_invalid_settings_are_rejected(kwargs: dict[str, object]) -> None:
     with pytest.raises(ValueError):

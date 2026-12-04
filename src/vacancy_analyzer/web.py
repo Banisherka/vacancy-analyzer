@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import tempfile
 import threading
+import traceback
 import webbrowser
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
@@ -13,6 +15,7 @@ from email.parser import BytesParser
 from email.policy import default as email_policy
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from math import isfinite
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -30,6 +33,7 @@ from .report import (
 
 _MAX_BODY = 20 * 1024 * 1024
 _MAX_DATASETS = 8
+_AMOUNT = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
 _DATASETS: OrderedDict[str, pd.DataFrame] = OrderedDict()
 _DATASETS_LOCK = threading.Lock()
@@ -202,6 +206,7 @@ _PAGE = """<!doctype html>
   let datasetId = null;
   let options = { group_by: [], metric: [], sort: [] };
   let timer = null;
+  let requestId = 0;
 
   function setStatus(text, kind) {
     status.textContent = text;
@@ -234,12 +239,14 @@ _PAGE = """<!doctype html>
   }
 
   function currentSettings() {
+    const number = (field, fallback) =>
+      field.value.trim() === '' ? fallback : Number(field.value);
     return {
       group_by: fields.groupBy.value,
       metric: fields.metric.value,
       sort: fields.sort.value,
-      top: Number(fields.top.value) || 10,
-      limit: Number(fields.limit.value) || 20,
+      top: number(fields.top, 10),
+      limit: number(fields.limit, 20),
       filters: {
         city: fields.city.value.trim(),
         company: fields.company.value.trim(),
@@ -250,9 +257,27 @@ _PAGE = """<!doctype html>
     };
   }
 
+  function resetControls() {
+    fields.groupBy.value = 'city';
+    fields.metric.value = 'median';
+    fields.sort.value = 'count';
+    fields.top.value = '10';
+    fields.limit.value = '20';
+    fields.city.value = '';
+    fields.company.value = '';
+    fields.skill.value = '';
+    fields.min.value = '';
+    fields.max.value = '';
+  }
+
   async function upload(file) {
     result.hidden = true;
     controls.hidden = true;
+    requestId += 1;  // отменяем применение ответов на старые пересчёты
+    if (file.size > 20 * 1024 * 1024) {
+      setStatus('Файл больше 20 МБ. Уменьшите выгрузку и попробуйте снова.', 'error');
+      return;
+    }
     setStatus('Обрабатываю ' + file.name, 'busy');
     const body = new FormData();
     body.append('file', file);
@@ -268,6 +293,7 @@ _PAGE = """<!doctype html>
       fillSelect(fields.groupBy, options.group_by);
       fillSelect(fields.metric, options.metric);
       fillSelect(fields.sort, options.sort);
+      resetControls();
       controls.hidden = false;
       setStatus('Готово. ' + file.name, 'ok');
       render(payload.report);
@@ -278,6 +304,7 @@ _PAGE = """<!doctype html>
 
   async function refresh() {
     if (!datasetId) return;
+    const ticket = ++requestId;
     try {
       const response = await fetch('/report', {
         method: 'POST',
@@ -285,6 +312,7 @@ _PAGE = """<!doctype html>
         body: JSON.stringify({ dataset_id: datasetId, settings: currentSettings() }),
       });
       const payload = await response.json();
+      if (ticket !== requestId) return;  // пришёл ответ на устаревший запрос
       if (!response.ok || !payload.ok) {
         setStatus(payload.error || 'Не удалось пересчитать отчёт.', 'error');
         return;
@@ -292,7 +320,7 @@ _PAGE = """<!doctype html>
       setStatus('Пересчитано.', 'ok');
       render(payload.report);
     } catch (error) {
-      setStatus('Сервер недоступен. Запустите его заново.', 'error');
+      if (ticket === requestId) setStatus('Сервер недоступен. Запустите его заново.', 'error');
     }
   }
 
@@ -307,16 +335,7 @@ _PAGE = """<!doctype html>
   });
 
   document.getElementById('reset').addEventListener('click', () => {
-    fields.city.value = '';
-    fields.company.value = '';
-    fields.skill.value = '';
-    fields.min.value = '';
-    fields.max.value = '';
-    fields.groupBy.value = 'city';
-    fields.metric.value = 'median';
-    fields.sort.value = 'count';
-    fields.top.value = '10';
-    fields.limit.value = '20';
+    resetControls();
     refresh();
   });
 
@@ -497,11 +516,17 @@ def _optional_amount(value: Any, field: str) -> float | None:
         return None
     if isinstance(value, bool):
         raise ValueError(f"Поле «{field}» должно быть числом.")
-    try:
+    if isinstance(value, (int, float)):
         amount = float(value)
-    except (TypeError, ValueError) as error:
-        raise ValueError(f"Поле «{field}» должно быть числом.") from error
-    if amount < 0:
+    elif isinstance(value, str):
+        # Тот же формат, что и в файле: пробелы между тысячами допустимы.
+        text = "".join(value.split()).replace("\u00a0", "")
+        if not _AMOUNT.fullmatch(text):
+            raise ValueError(f"Поле «{field}» должно быть числом, например 150000.")
+        amount = float(text)
+    else:
+        raise ValueError(f"Поле «{field}» должно быть числом, например 150000.")
+    if not isfinite(amount) or amount < 0:
         raise ValueError(f"Поле «{field}» не может быть отрицательным.")
     return amount
 
@@ -511,17 +536,21 @@ def _positive_int(value: Any, field: str, default: int) -> int:
         return default
     if isinstance(value, bool):
         raise ValueError(f"Поле «{field}» должно быть целым числом.")
-    try:
-        number = int(value)
-    except (TypeError, ValueError) as error:
-        raise ValueError(f"Поле «{field}» должно быть целым числом.") from error
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, str) and value.strip().isascii() and value.strip().isdecimal():
+        number = int(value.strip())
+    else:
+        raise ValueError(f"Поле «{field}» должно быть целым числом.")
     if number < 1 or number > 100:
         raise ValueError(f"Поле «{field}» должно быть от 1 до 100.")
     return number
 
 
-def parse_settings(payload: Mapping[str, Any]) -> ReportSettings:
+def parse_settings(payload: Any) -> ReportSettings:
     """Проверить настройки, пришедшие из интерфейса."""
+    if not isinstance(payload, Mapping):
+        raise ValueError("Настройки должны быть объектом.")
     raw_filters = payload.get("filters") or {}
     if not isinstance(raw_filters, Mapping):
         raise ValueError("Фильтры должны быть объектом.")
@@ -549,12 +578,14 @@ def parse_settings(payload: Mapping[str, Any]) -> ReportSettings:
 
 def load_dataset(name: str, data: bytes) -> pd.DataFrame:
     """Сохранить загруженный файл во временную папку и прочитать его."""
+    if not data:
+        raise VacancyInputError(f"«{name}»: файл пуст.")
     suffix = Path(name).suffix.lower()
     # Временная папка удаляется вместе с копией файла даже при ошибке разбора.
     with tempfile.TemporaryDirectory(prefix="vacancy-analyzer-") as directory:
         path = Path(directory) / f"upload{suffix}"
         path.write_bytes(data)
-        return read_vacancies(path)
+        return read_vacancies(path, display_name=name)
 
 
 def analyze_table(table: pd.DataFrame, settings: ReportSettings | None = None) -> dict[str, Any]:
@@ -590,6 +621,11 @@ def parse_upload(content_type: str, body: bytes) -> tuple[str, bytes]:
     """Достать имя и содержимое файла из тела multipart-запроса."""
     if not content_type.lower().startswith("multipart/form-data"):
         raise ValueError("Ожидался файл, отправленный формой.")
+    if "boundary=" not in content_type:
+        raise ValueError("В запросе нет границы multipart.")
+    boundary = content_type.split("boundary=", 1)[1].split(";", 1)[0].strip().strip('"')
+    if f"--{boundary}--".encode("utf-8") not in body:
+        raise ValueError("Файл загружен не полностью. Попробуйте ещё раз.")
     message = BytesParser(policy=email_policy).parsebytes(
         b"Content-Type: " + content_type.encode("utf-8") + b"\r\nMIME-Version: 1.0\r\n\r\n" + body
     )
@@ -597,8 +633,10 @@ def parse_upload(content_type: str, body: bytes) -> tuple[str, bytes]:
         if part.get_param("name", header="content-disposition") == "file":
             filename = part.get_filename() or ""
             payload = part.get_payload(decode=True) or b""
-            if not filename or not payload:
-                raise ValueError("Файл не выбран или пуст.")
+            if not filename:
+                raise ValueError("В запросе нет имени файла.")
+            if not payload:
+                raise ValueError(f"«{filename}»: файл пуст.")
             if not isinstance(payload, bytes):
                 raise ValueError("Не удалось прочитать содержимое файла.")
             return filename, payload
@@ -609,6 +647,8 @@ class Handler(BaseHTTPRequestHandler):
     """Отдаёт страницу, принимает файл и пересчитывает отчёт."""
 
     server_version = "VacancyAnalyzer/0.2"
+    # Клиент, который замолчал посреди тела запроса, не должен держать поток вечно.
+    timeout = 30
 
     def do_GET(self) -> None:
         if self.path in {"/", "/index.html"}:
@@ -617,17 +657,79 @@ class Handler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.NOT_FOUND, b"Not found", "text/plain; charset=utf-8")
 
     def do_POST(self) -> None:
-        if self.path == "/analyze":
-            self._analyze()
-        elif self.path == "/report":
-            self._report()
-        else:
-            self._send(HTTPStatus.NOT_FOUND, b"Not found", "text/plain; charset=utf-8")
+        try:
+            if not self._origin_allowed():
+                self._json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Запрос с чужой страницы отклонён."})
+                return
+            if self.path == "/analyze":
+                self._analyze()
+            elif self.path == "/report":
+                self._report()
+            else:
+                self._send(HTTPStatus.NOT_FOUND, b"Not found", "text/plain; charset=utf-8")
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
+        except Exception:  # noqa: BLE001 - сервер не должен падать от одного запроса
+            traceback.print_exc()
+            try:
+                self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {
+                    "ok": False,
+                    "error": "Внутренняя ошибка сервера. Попробуйте другой файл.",
+                })
+            except OSError:
+                self.close_connection = True
+
+    def _origin_allowed(self) -> bool:
+        """Не принимать POST с чужих сайтов и запросы с подменённым Host.
+
+        Проверка Host закрывает DNS-rebinding: чужое имя не совпадёт с localhost.
+        """
+        host = self.headers.get("Host", "")
+        hostname = host.rsplit(":", 1)[0].strip("[]").lower()
+        if hostname not in {"127.0.0.1", "localhost", "::1"}:
+            return False
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return True
+        return origin in {f"http://{host}", f"https://{host}"}
+
+    def _content_length(self, limit: int, too_large: str) -> int | None:
+        raw = (self.headers.get("Content-Length") or "0").strip()
+        if not raw.isascii() or not raw.isdecimal():
+            self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Неверная длина запроса."})
+            return None
+        length = int(raw)
+        if length > limit:
+            # Вычитываем начало тела, чтобы браузер успел получить ответ, а не сброс.
+            self.close_connection = True
+            try:
+                self._discard(length)
+            except (TimeoutError, OSError):
+                pass
+            try:
+                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": too_large})
+            except OSError:
+                pass
+            return None
+        return length
+
+    def _discard(self, length: int) -> None:
+        """Прочитать и отбросить начало тела, не дольше секунды."""
+        previous = self.connection.gettimeout()
+        self.connection.settimeout(1.0)
+        try:
+            remaining = min(length, 4 * 1024 * 1024)
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 64 * 1024))
+                if not chunk:
+                    return
+                remaining -= len(chunk)
+        finally:
+            self.connection.settimeout(previous)
 
     def _analyze(self) -> None:
-        length = int(self.headers.get("Content-Length", "0"))
-        if length > _MAX_BODY:
-            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "Файл больше 20 МБ."})
+        length = self._content_length(_MAX_BODY, "Файл больше 20 МБ.")
+        if length is None:
             return
         try:
             name, data = parse_upload(self.headers.get("Content-Type", ""), self.rfile.read(length))
@@ -638,33 +740,41 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as error:
             self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": f"Ошибка чтения: {error}"})
             return
+        # Сначала считаем отчёт, потом занимаем слот: иначе ошибка расчёта
+        # оставляла бы датасет в памяти без выданного dataset_id.
+        report = analyze_table(table)
         self._json(HTTPStatus.OK, {
             "ok": True,
             "dataset_id": _store(table),
             "options": options_dict(),
-            "report": analyze_table(table),
+            "report": report,
         })
 
     def _report(self) -> None:
-        length = int(self.headers.get("Content-Length", "0"))
-        if length > 64 * 1024:
-            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "Слишком большой запрос."})
+        length = self._content_length(64 * 1024, "Слишком большой запрос.")
+        if length is None:
             return
         try:
             payload = json.loads(self.rfile.read(length) or b"{}")
-            if not isinstance(payload, dict):
-                raise ValueError("Ожидался объект с настройками.")
-            table = _load(str(payload.get("dataset_id", "")))
-            if table is None:
-                self._json(HTTPStatus.NOT_FOUND, {
-                    "ok": False,
-                    "error": "Файл больше не хранится на сервере. Загрузите его заново.",
-                })
-                return
+        except json.JSONDecodeError:
+            self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Тело запроса не является корректным JSON."})
+            return
+        if not isinstance(payload, dict):
+            self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Ожидался объект с настройками."})
+            return
+        table = _load(str(payload.get("dataset_id", "")))
+        if table is None:
+            self._json(HTTPStatus.NOT_FOUND, {
+                "ok": False,
+                "error": "Файл больше не хранится на сервере. Загрузите его заново.",
+            })
+            return
+        try:
             settings = parse_settings(payload.get("settings") or {})
-            self._json(HTTPStatus.OK, {"ok": True, "report": analyze_table(table, settings)})
-        except (ValueError, json.JSONDecodeError) as error:
+        except ValueError as error:
             self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(error)})
+            return
+        self._json(HTTPStatus.OK, {"ok": True, "report": analyze_table(table, settings)})
 
     def _json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -682,13 +792,27 @@ class Handler(BaseHTTPRequestHandler):
         """Не засорять консоль запросами браузера."""
 
 
+def _port(text: str) -> int:
+    if not (text.isascii() and text.isdecimal()):
+        raise argparse.ArgumentTypeError("Укажите порт от 1 до 65535.")
+    number = int(text)
+    if not 1 <= number <= 65535:
+        raise argparse.ArgumentTypeError("Укажите порт от 1 до 65535.")
+    return number
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Веб-интерфейс анализатора вакансий.")
-    parser.add_argument("--port", type=int, default=8000, help="порт на локальном компьютере")
+    parser.add_argument("--port", type=_port, default=8000, help="порт на локальном компьютере")
     parser.add_argument("--no-browser", action="store_true", help="не открывать браузер автоматически")
     args = parser.parse_args(argv)
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    except OSError as error:
+        print(f"Не удалось занять порт {args.port}: {error}")
+        print(f"Закройте другую копию программы или запустите с другим портом: --port {args.port + 1}")
+        return 1
     port = int(server.server_address[1])
     url = f"http://127.0.0.1:{port}/"
     print(f"Анализатор вакансий: {url}")
