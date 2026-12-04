@@ -10,7 +10,8 @@ import pandas as pd
 
 SalaryIssue = Literal["missing_salary", "invalid_salary", "non_rub_salary"]
 RejectedRow = Literal["missing_title", "missing_city", "duplicate"]
-_COLUMNS = ("title", "city", "url", "id", "salary_from", "salary_to", "currency", "skills")
+_COLUMNS = ("title", "city", "company", "url", "id", "salary_from", "salary_to",
+            "currency", "skills")
 _DECIMAL_AMOUNT = re.compile(r"(?:[0-9]+|[0-9]{1,3}(?:\s[0-9]{3})+)(?:\.[0-9]+)?")
 
 
@@ -18,6 +19,8 @@ _DECIMAL_AMOUNT = re.compile(r"(?:[0-9]+|[0-9]{1,3}(?:\s[0-9]{3})+)(?:\.[0-9]+)?
 class Vacancy:
     title: str
     city: str
+    company: str
+    currency: str
     salary: float | None
     skills: tuple[str, ...]
     salary_issue: SalaryIssue | None
@@ -58,12 +61,13 @@ def iter_cleaned_rows(table: pd.DataFrame) -> Iterator[Vacancy | RejectedRow]:
     seen: set[tuple[str, str]] = set()
     fields = table.reindex(columns=list(_COLUMNS))
     for row in fields.itertuples(index=False, name=None):
-        raw_title, raw_city, raw_url, raw_id, lower, upper, raw_currency, skills_cell = row
-        title, city, url, vacancy_id, currency, raw_skills = map(
-            _text, (raw_title, raw_city, raw_url, raw_id, raw_currency, skills_cell),
+        raw_title, raw_city, raw_company, raw_url, raw_id, lower, upper, raw_currency, skills_cell = row
+        title, city, company, url, vacancy_id, currency, raw_skills = map(
+            _text, (raw_title, raw_city, raw_company, raw_url, raw_id, raw_currency, skills_cell),
         )
         title = " ".join(title.split())
         city = " ".join(city.split())
+        company = " ".join(company.split())
         if not title:
             yield "missing_title"
             continue
@@ -80,4 +84,4 @@ def iter_cleaned_rows(table: pd.DataFrame) -> Iterator[Vacancy | RejectedRow]:
 
         skills = {skill for part in raw_skills.split(";") if (skill := part.strip().casefold())}
         salary, issue = _salary(lower, upper, currency)
-        yield Vacancy(title, city, salary, tuple(sorted(skills)), issue)
+        yield Vacancy(title, city, company, currency.upper(), salary, tuple(sorted(skills)), issue)

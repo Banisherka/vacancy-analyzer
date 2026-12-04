@@ -1,36 +1,97 @@
+"""Проверки настраиваемой агрегации."""
+
 from pathlib import Path
 
-import pandas as pd
+import pytest
 
-from vacancy_analyzer.cleaning import RejectedRow, iter_cleaned_rows
+from vacancy_analyzer.cleaning import iter_cleaned_rows
 from vacancy_analyzer.reader import read_vacancies
-from vacancy_analyzer.report import CityStats, build_report
+from vacancy_analyzer.report import Filters, GroupStat, Report, ReportSettings, build_report
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "data" / "example_vacancies.csv"
 
 
-def test_report_on_example() -> None:
-    source = Path(__file__).resolve().parents[1] / "data" / "example_vacancies.csv"
-    report = build_report(iter_cleaned_rows(read_vacancies(source)), top=2)
-    assert (report.total, report.accepted, report.rejected["duplicate"]) == (6, 5, 1)
-    assert report.cities[0] == CityStats("Москва", 2, 185000)
-    assert report.top_skills == [("python", 5), ("sql", 4)]
-    assert report.salary_issues["missing_salary"] == 1
+def _report(settings: ReportSettings | None = None) -> Report:
+    return build_report(iter_cleaned_rows(read_vacancies(EXAMPLE)), settings)
 
 
-def test_counts_rows_without_id_and_sorts_skill_ties() -> None:
-    table = pd.DataFrame([
-        {"title": "A", "city": "Москва", "skills": "SQL;sql;Git", "salary_from": 100, "currency": "RUB"},
-        {"title": "B", "city": "МОСКВА", "salary_from": 300, "currency": "RUB"},
-        {"title": "C", "city": "Казань", "salary_from": 400, "currency": "USD"},
-        {"title": "D", "city": "МОСКВА"},
-    ])
-    report = build_report(iter_cleaned_rows(table))
-    assert report.cities == [CityStats("Москва", 3, 200), CityStats("Казань", 1, None)]
-    assert report.top_skills == [("git", 1), ("sql", 1)]
-    assert report.salary_issues == {"missing_salary": 1, "invalid_salary": 0, "non_rub_salary": 1}
+def test_default_report_counts_and_median() -> None:
+    report = _report()
+    assert (report.total, report.accepted, report.matched) == (6, 5, 5)
+    assert report.groups[0] == GroupStat("Москва", 2, 185000.0)
+    assert report.group_total == 4
+    assert report.top_skills[:2] == [("python", 5), ("sql", 4)]
+    assert report.rejected["duplicate"] == 1
 
 
-def test_report_when_all_rows_are_rejected() -> None:
-    rows: list[RejectedRow] = ["missing_city", "missing_title"]
-    report = build_report(iter(rows))
-    assert (report.total, report.accepted, report.cities, report.top_skills) == (2, 0, [], [])
-    assert sum(report.rejected.values()) == 2
+def test_group_by_company_and_currency() -> None:
+    by_company = _report(ReportSettings(group_by="company", metric="count"))
+    assert by_company.groups[0] == GroupStat("ООО Ромашка", 2, None)
+    assert by_company.group_total == 4
+
+    by_currency = _report(ReportSettings(group_by="currency", metric="count"))
+    assert by_currency.groups == [GroupStat("RUB", 5, None)]
+
+
+@pytest.mark.parametrize(("metric", "expected"), [
+    ("median", 170000.0),
+    ("mean", 173750.0),
+    ("min", 140000.0),
+    ("max", 215000.0),
+])
+def test_metric_changes_the_value(metric: str, expected: float) -> None:
+    report = _report(ReportSettings(group_by="currency", metric=metric))  # type: ignore[arg-type]
+    assert report.groups == [GroupStat("RUB", 5, expected)]
+
+
+def test_city_filter_is_case_insensitive() -> None:
+    report = _report(ReportSettings(filters=Filters(city="мОсКвА")))
+    assert report.accepted == 5
+    assert report.matched == 2
+    assert report.groups == [GroupStat("Москва", 2, 185000.0)]
+    assert report.top_skills[0] == ("python", 2)
+
+
+def test_skill_and_salary_filters() -> None:
+    by_skill = _report(ReportSettings(filters=Filters(skill="PYTHON")))
+    assert by_skill.matched == 5
+
+    by_salary = _report(ReportSettings(filters=Filters(salary_min=200000)))
+    assert by_salary.matched == 1
+    assert by_salary.groups == [GroupStat("Новосибирск", 1, 215000.0)]
+
+    # Вакансия без зарплаты не проходит денежный фильтр.
+    upper = _report(ReportSettings(filters=Filters(salary_max=150000)))
+    assert upper.matched == 1
+
+
+def test_company_filter_and_empty_result() -> None:
+    romashka = _report(ReportSettings(group_by="company", filters=Filters(company="ооо ромашка")))
+    assert romashka.matched == 2
+    assert romashka.groups == [GroupStat("ООО Ромашка", 2, 185000.0)]
+
+    empty = _report(ReportSettings(filters=Filters(city="Самара")))
+    assert (empty.matched, empty.groups, empty.top_skills) == (0, [], [])
+
+
+def test_sorting_and_limit() -> None:
+    by_count = _report(ReportSettings(metric="median"))
+    by_value = _report(ReportSettings(metric="median", sort="value"))
+    assert by_count.groups[0].key == "Москва"
+    assert by_value.groups[0].key == "Новосибирск"
+
+    limited = _report(ReportSettings(limit=2))
+    assert len(limited.groups) == 2
+    assert limited.group_total == 4
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"group_by": "salary"},
+    {"metric": "sum"},
+    {"sort": "name"},
+    {"top": 0},
+    {"limit": 0},
+])
+def test_invalid_settings_are_rejected(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        ReportSettings(**kwargs)  # type: ignore[arg-type]

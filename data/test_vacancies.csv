@@ -1,0 +1,18 @@
+id,title,company,city,salary_from,salary_to,currency,skills,published_at,url
+101,Python-разработчик,ООО Ромашка,Москва,150 000,220000,RUB,Python;SQL;Git,2026-01-12,https://example.com/vacancies/101
+102,Аналитик данных,ООО Лютик,Санкт-Петербург,120000,160000,RUB,python; SQL ;pandas,2026-01-14,https://example.com/vacancies/102
+103,Backend-разработчик,АО Василёк,Казань,130000,180000,RUB,Python;Django;PostgreSQL,2026-01-15,https://example.com/vacancies/103
+104,Data Engineer,ООО Ромашка,Москва,,,RUB,Python;SQL;Airflow,2026-01-18,https://example.com/vacancies/104
+105,ML-инженер,ИП Иванов,Новосибирск,180000,250000,RUB,Python;PyTorch;SQL,2026-01-20,https://example.com/vacancies/105
+106,Python-разработчик,ООО Ромашка,Москва,150000,220000,RUB,Python;SQL;Git,2026-01-21,https://example.com/vacancies/101
+107,Стажёр-аналитик,ООО Лютик, москва ,60000,,RUB,SQL;Excel,2026-01-22,https://example.com/vacancies/107
+,Frontend-разработчик,ООО Пион,Екатеринбург,90000,140000,RUB,JavaScript;React;TypeScript,2026-01-23,https://example.com/vacancies/108
+109,,ООО Пион,Екатеринбург,100000,,RUB,JavaScript,2026-01-24,https://example.com/vacancies/109
+110,QA-инженер,ООО Ромашка,,80000,120000,RUB,Testing;Python,2026-01-25,https://example.com/vacancies/110
+111,DevOps,ООО Вектор,Москва,200000,150000,RUB,Docker;Kubernetes;Python,2026-01-26,https://example.com/vacancies/111
+112,Продуктовый аналитик,ООО Лютик,Санкт-Петербург,1e5,,RUB,SQL;Tableau,2026-01-27,https://example.com/vacancies/112
+113,Дата-сайентист,Global Corp,Москва,3000,,USD,Python;TensorFlow,2026-01-28,https://example.com/vacancies/113
+114,Администратор БД,ООО Вектор,Казань,110000,110000,,PostgreSQL;SQL,2026-01-29,https://example.com/vacancies/114
+115,Системный аналитик,ООО Вектор,Москва,140000,190000,RUB,SQL;Python,2026-01-30,
+115,Системный аналитик,ООО Вектор,Москва,140000,190000,RUB,SQL;Python,2026-01-30,
+,Фриланс-разработчик,,Самара,80000,,RUB,Python,2026-02-01,

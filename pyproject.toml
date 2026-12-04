@@ -15,6 +15,7 @@ dependencies = [
 
 [project.scripts]
 vacancy-analyzer = "vacancy_analyzer.cli:main"
+vacancy-analyzer-web = "vacancy_analyzer.web:main"
 
 [project.optional-dependencies]
 dev = [
